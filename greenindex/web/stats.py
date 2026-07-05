@@ -147,7 +147,7 @@ class KvStatsStore(StatsStore):
         url = self._base + "/" + "/".join(quote(str(p), safe="") for p in parts)
         req = Request(url, headers={"Authorization": f"Bearer {self._token}"})
         with urlopen(req, timeout=self._timeout) as resp:  # noqa: S310 - host da env affidabile
-            payload = json.loads(resp.read().decode("utf-8"))
+            payload = json.loads(resp.read().decode("utf-8"))  # greenindex: ignore GC010 (risposta JSON piccola)
         return payload.get("result")
 
     def _record(self, kwh: float) -> None:

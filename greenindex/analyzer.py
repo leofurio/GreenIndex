@@ -12,13 +12,16 @@ ogni file ed esegue tre famiglie di rilevatori:
 from __future__ import annotations
 
 import ast
+import fnmatch
 import json
 import os
 import re
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Tuple
 
+from .config import load_config
 from .rules import DEFAULT_RULES, Rule, Violation, rules_by_id
+from .suppress import parse_suppressions
 from .textutils import (
     C_LIKE,
     CODE_LANGUAGES,
@@ -403,6 +406,15 @@ def detect_nested_loops_clike(masked: str) -> List[int]:
     return lines
 
 
+# Regex usate riga per riga nei loop di scansione: precompilate (cfr. GC004).
+_DOCKER_STAGE_RE = re.compile(r"\bAS\b", re.IGNORECASE)
+_PIP_INSTALL_RE = re.compile(r"\bpip3?\s+install\b")
+_APT_INSTALL_RE = re.compile(r"\bapt(-get)?\s+install\b")
+_ARCHIVE_EXT_RE = re.compile(r"\.(tar|tgz|gz|bz2|xz|zip)\b", re.IGNORECASE)
+_REQ_NAME_SPLIT_RE = re.compile(r"[=<>!~\[ ;#]")
+_VERSION_PIN_RE = re.compile(r"(==|~=|>=|<=|>|<|===)")
+
+
 # --------------------------------------------------------------------------- #
 # Analyzer principale.
 # --------------------------------------------------------------------------- #
@@ -410,20 +422,28 @@ class Analyzer:
     """Analizza un repository applicando un insieme di regole."""
 
     def __init__(self, rules: Optional[List[Rule]] = None,
-                 ignored_dirs: Optional[set] = None):
+                 ignored_dirs: Optional[set] = None,
+                 disabled: Optional[Iterable[str]] = None,
+                 exclude: Optional[List[str]] = None,
+                 use_repo_config: bool = True):
         self.rules = list(rules) if rules is not None else list(DEFAULT_RULES)
         self.rules_by_id = rules_by_id(self.rules)
         self.enabled_ids = set(self.rules_by_id)
+        if disabled:
+            self.enabled_ids -= {str(r).upper() for r in disabled}
         self.ignored_dirs = ignored_dirs or set(DEFAULT_IGNORED_DIRS)
+        self._exclude_patterns = list(exclude) if exclude else []
+        # Se True, analyze() legge anche .greenindex.toml nel repo analizzato.
+        self.use_repo_config = use_repo_config
 
         # Pre-compila i pattern delle regole regex.
         self._compiled: Dict[str, re.Pattern] = {}
         self._absent: Dict[str, re.Pattern] = {}
         for rule in self.rules:
-            if rule.detector in ("regex", "dockerfile") and rule.pattern:
-                self._compiled[rule.id] = re.compile(rule.pattern, rule.flags)
+            if rule.detector in {"regex", "dockerfile"} and rule.pattern:
+                self._compiled[rule.id] = re.compile(rule.pattern, rule.flags)  # greenindex: ignore GC004 (questo È il loop di precompilazione)
             if rule.require_absent:
-                self._absent[rule.id] = re.compile(rule.require_absent, rule.flags)
+                self._absent[rule.id] = re.compile(rule.require_absent, rule.flags)  # greenindex: ignore GC004 (precompilazione una tantum)
 
     # ------------------------------------------------------------------ #
     def analyze(self, root: str) -> AnalysisResult:
@@ -433,19 +453,56 @@ class Analyzer:
             result.errors.append(f"Percorso inesistente: {root}")
             return result
 
-        if os.path.isfile(root):
-            self._analyze_one_file(root, os.path.dirname(root) or ".", result)
-            self._scan_dependencies(os.path.dirname(root) or ".", result)
+        # Configurazione per-repository (.greenindex.toml / pyproject.toml).
+        saved_enabled = self.enabled_ids
+        saved_exclude = self._exclude_patterns
+        if self.use_repo_config:
+            cfg = load_config(root)
+            result.errors.extend(cfg.errors)
+            if cfg.disable:
+                self.enabled_ids = self.enabled_ids - cfg.disable
+            if cfg.exclude:
+                self._exclude_patterns = self._exclude_patterns + cfg.exclude
+
+        try:
+            if os.path.isfile(root):
+                self._analyze_one_file(root, os.path.dirname(root) or ".", result)
+                self._scan_dependencies(os.path.dirname(root) or ".", result)
+                return result
+
+            for dirpath, dirnames, filenames in os.walk(root):
+                dirnames[:] = [
+                    d for d in dirnames
+                    if d not in self.ignored_dirs and not d.startswith(".")
+                    and not self._is_excluded(self._rel(os.path.join(dirpath, d), root))
+                ]
+                for fname in filenames:
+                    fpath = os.path.join(dirpath, fname)
+                    if self._is_excluded(self._rel(fpath, root)):
+                        continue
+                    self._analyze_one_file(fpath, root, result)
+
+            self._scan_dependencies(root, result)
             return result
+        finally:
+            self.enabled_ids = saved_enabled
+            self._exclude_patterns = saved_exclude
 
-        for dirpath, dirnames, filenames in os.walk(root):
-            dirnames[:] = [d for d in dirnames if d not in self.ignored_dirs and not d.startswith(".")]
-            for fname in filenames:
-                fpath = os.path.join(dirpath, fname)
-                self._analyze_one_file(fpath, root, result)
-
-        self._scan_dependencies(root, result)
-        return result
+    # ------------------------------------------------------------------ #
+    def _is_excluded(self, rel: str) -> bool:
+        """Vero se il path relativo corrisponde a un pattern di esclusione."""
+        if not self._exclude_patterns:
+            return False
+        rel_posix = rel.replace(os.sep, "/")
+        for pattern in self._exclude_patterns:
+            p = pattern.replace(os.sep, "/").rstrip("/")
+            if not p:
+                continue
+            if (fnmatch.fnmatch(rel_posix, p)
+                    or fnmatch.fnmatch(rel_posix, p + "/*")
+                    or rel_posix.startswith(p + "/")):
+                return True
+        return False
 
     # ------------------------------------------------------------------ #
     def _rel(self, path: str, root: str) -> str:
@@ -481,7 +538,7 @@ class Analyzer:
 
         try:
             with open(fpath, "r", encoding="utf-8", errors="strict") as fh:
-                source = fh.read()
+                source = fh.read()  # greenindex: ignore GC010 (dimensione già limitata da MAX_TEXT_FILE_BYTES)
         except (UnicodeDecodeError, OSError):
             # File binario o non leggibile: ignorato dall'analisi testuale.
             result.files.append(FileStat(path=rel, language=language, code_lines=0, bytes=size))
@@ -495,6 +552,8 @@ class Analyzer:
     def _run_text_detectors(self, rel: str, source: str, language: Optional[str],
                             result: AnalysisResult) -> None:
         """Esegue i rilevatori testuali su un sorgente già in memoria."""
+        start = len(result.violations)
+
         # Dockerfile: analisi dedicata.
         if language == "dockerfile":
             self._check_dockerfile(rel, source, result)
@@ -508,6 +567,15 @@ class Analyzer:
         # Rilevatori AST per Python.
         if language == "python":
             self._apply_python_ast(rel, source, result)
+
+        # Soppressioni inline (`greenindex: ignore`): filtra a posteriori le
+        # violazioni appena raccolte, qualunque sia il detector che le ha prodotte.
+        supp = parse_suppressions(source, language)
+        if supp:
+            result.violations[start:] = [
+                v for v in result.violations[start:]
+                if not supp.is_suppressed(v.line, v.rule_id)
+            ]
 
     # ------------------------------------------------------------------ #
     def analyze_source(self, name: str, source: str,
@@ -539,6 +607,8 @@ class Analyzer:
 
         for rule in self.rules:
             if rule.detector != "regex" or rule.id not in self._compiled:
+                continue
+            if rule.id not in self.enabled_ids:
                 continue
             if rule.languages and language not in rule.languages:
                 continue
@@ -612,7 +682,7 @@ class Analyzer:
             upper = line.upper()
             if upper.startswith("FROM "):
                 from_lines.append((idx + 1, line))
-                if re.search(r"\bAS\b", line, re.IGNORECASE):
+                if _DOCKER_STAGE_RE.search(line):
                     has_stage_alias = True
                 parts = line.split()
                 image = parts[1] if len(parts) > 1 else ""
@@ -629,15 +699,15 @@ class Analyzer:
                     self._dock_add(result, rel, idx + 1, line, "GC083",
                                    "Immagine base non-slim: preferisci una variante -slim/-alpine.")
             elif upper.startswith("RUN ") and "GC082" in self.enabled_ids:
-                if re.search(r"\bpip3?\s+install\b", line) and "--no-cache-dir" not in line:
+                if _PIP_INSTALL_RE.search(line) and "--no-cache-dir" not in line:
                     self._dock_add(result, rel, idx + 1, line, "GC082",
                                    "pip install senza --no-cache-dir: cache inutile nell'immagine.")
-                elif re.search(r"\bapt(-get)?\s+install\b", line) and "--no-install-recommends" not in line:
+                elif _APT_INSTALL_RE.search(line) and "--no-install-recommends" not in line:
                     self._dock_add(result, rel, idx + 1, line, "GC082",
                                    "apt install senza --no-install-recommends: pacchetti superflui.")
             elif upper.startswith("ADD ") and "GC084" in self.enabled_ids:
                 if ("http" not in line.lower()
-                        and not re.search(r"\.(tar|tgz|gz|bz2|xz|zip)\b", line, re.IGNORECASE)):
+                        and not _ARCHIVE_EXT_RE.search(line)):
                     self._dock_add(result, rel, idx + 1, line, "GC084",
                                    "ADD per file locali: preferisci COPY.")
         # GC081: nessuna multi-stage build su base "pesante".
@@ -709,12 +779,14 @@ class Analyzer:
     def _scan_requirements(self, fpath: str, rel: str, result: AnalysisResult) -> None:
         try:
             with open(fpath, "r", encoding="utf-8", errors="ignore") as fh:
-                lines = fh.read().splitlines()
+                lines = fh.read().splitlines()  # greenindex: ignore GC010 (manifest di dipendenze, file piccolo)
         except OSError:
             return
+        supp = parse_suppressions("\n".join(lines))
         for idx, line in enumerate(lines):
-            name = re.split(r"[=<>!~\[ ;#]", line.strip(), 1)[0].strip().lower()
-            if "GC051" in self.enabled_ids and name in HEAVY_DEPENDENCIES:
+            name = _REQ_NAME_SPLIT_RE.split(line.strip(), maxsplit=1)[0].strip().lower()
+            if "GC051" in self.enabled_ids and name in HEAVY_DEPENDENCIES \
+                    and not supp.is_suppressed(idx + 1, "GC051"):
                 result.violations.append(
                     Violation(
                         rule_id="GC051",
@@ -725,8 +797,9 @@ class Analyzer:
                     )
                 )
             stripped = line.strip()
-            if "GC052" in self.enabled_ids and stripped and not stripped.startswith("#"):
-                has_pin = re.search(r"(==|~=|>=|<=|>|<|===)", stripped)
+            if ("GC052" in self.enabled_ids and stripped and not stripped.startswith("#")
+                    and not supp.is_suppressed(idx + 1, "GC052")):
+                has_pin = _VERSION_PIN_RE.search(stripped)
                 if name and not has_pin:
                     result.violations.append(
                         Violation(
@@ -741,7 +814,7 @@ class Analyzer:
     def _scan_package_json(self, fpath: str, rel: str, result: AnalysisResult) -> None:
         try:
             with open(fpath, "r", encoding="utf-8", errors="ignore") as fh:
-                text = fh.read()
+                text = fh.read()  # greenindex: ignore GC010 (package.json, file piccolo)
         except OSError:
             return
         try:

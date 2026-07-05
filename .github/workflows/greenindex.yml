@@ -21,17 +21,22 @@ jobs:
       - name: Test
         run: pytest -q
 
+      # Dogfooding: usa la GitHub Action del repository stesso (action.yml).
+      # Il gate fa fallire la build sotto soglia; report e badge vengono
+      # comunque scritti prima della verifica della soglia.
       - name: Calcolo del GreenIndex (gate di qualità)
-        # Analizza il codice del prodotto e fa fallire la build sotto soglia.
-        run: greenindex analyze greenindex --min-score 70
+        uses: ./
+        with:
+          path: .
+          min-score: "70"
+          html-report: greenindex-report.html
+          badge: greenindex-badge.svg
 
-      - name: Genera report HTML del GreenIndex
-        if: always()
-        run: greenindex analyze greenindex --quiet --html greenindex-report.html
-
-      - name: Pubblica il report come artifact
+      - name: Pubblica report e badge come artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: greenindex-report
-          path: greenindex-report.html
+          path: |
+            greenindex-report.html
+            greenindex-badge.svg

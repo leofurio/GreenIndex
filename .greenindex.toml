@@ -1,0 +1,14 @@
+# Configurazione GreenIndex per questo repository (dogfooding).
+# Riferimento: sezione "Governare le segnalazioni" nel README.
+
+[greenindex]
+# Il tool "si legge addosso": rules.py contiene gli esempi *da evitare* delle
+# fix guide, i test contengono anti-pattern come fixture e il progetto di
+# esempio è volutamente inefficiente.
+exclude = ["greenindex/rules.py", "tests", "examples"]
+
+# GC040 (print di debug): il report a terminale È l'output della CLI.
+disable = ["GC040"]
+
+# Gate di qualità usato dalla CI.
+min_score = 70

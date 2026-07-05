@@ -20,21 +20,32 @@ def test_perfect_score_when_no_violations():
 
 def test_score_decreases_with_violations():
     # GC001 ha gravità 3; 10 occorrenze => penalità 30 su 1 KLOC => densità 30.
+    # Curva esponenziale: 100·e^(-30/100) = 74.08 -> 74.1.
     violations = [Violation(rule_id="GC001", path="a.py", line=i) for i in range(10)]
     res = _result_with(violations, 1000)
     idx = compute_green_index(res)
     assert idx.penalty == 30
     assert abs(idx.density - 30.0) < 0.01
-    assert abs(idx.score - 70.0) < 0.01
+    assert abs(idx.score - 74.1) < 0.01
     assert idx.grade == "C"
 
 
-def test_score_is_clamped_to_zero():
+def test_score_tends_to_zero_for_extreme_density():
     violations = [Violation(rule_id="GC062", path="a.py", line=i) for i in range(100)]
     res = _result_with(violations, 50)
     idx = compute_green_index(res)
     assert idx.score == 0.0
     assert idx.grade == "G"
+
+
+def test_high_densities_still_discriminate():
+    # La coda esponenziale non satura: densità 300 e 600 danno punteggi diversi.
+    bad = [Violation(rule_id="GC001", path="a.py", line=i) for i in range(100)]     # densità 300
+    worse = [Violation(rule_id="GC001", path="a.py", line=i) for i in range(200)]   # densità 600
+    idx_bad = compute_green_index(_result_with(bad, 1000))
+    idx_worse = compute_green_index(_result_with(worse, 1000))
+    assert idx_bad.grade == "G" and idx_worse.grade == "G"
+    assert idx_bad.score > idx_worse.score > 0.0
 
 
 def test_grade_bands():

@@ -140,7 +140,7 @@ def _scrub(source: str, language: Optional[str], keep_strings: bool) -> str:
                 state = "line_comment"
                 emit(" "); emit(" "); i += 2; continue
             # Triple-quote Python.
-            if is_python and ch in "\"'" and source[i:i + 3] in ('"""', "'''"):
+            if is_python and ch in "\"'" and source[i:i + 3] in {'"""', "'''"}:
                 triple = source[i:i + 3]
                 state = "string"
                 string_quote = triple
