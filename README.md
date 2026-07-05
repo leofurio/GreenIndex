@@ -1,5 +1,7 @@
 # 🌿 GreenIndex
 
+![GreenIndex](greenindex-badge.svg)
+
 **How green is your code?**
 
 GreenIndex analizza un repository alla ricerca di **violazioni di regole di
@@ -12,8 +14,8 @@ GreenIndex. Il KPI è pensato per essere usato sia come cruscotto visuale sia
 come **gate di qualità in CI/CD**.
 
 ```
-  GreenIndex:  88.8/100  ███████████████████████████░░░  classe B (Ottimo)
-  2144 righe di codice • 13 file di codice • 16 violazioni • densità 7.5 pen./KLOC
+  GreenIndex:  97.1/100  █████████████████████████████░  classe A (Eccellente)
+  3098 righe di codice • 22 file di codice • 3 violazioni • densità 2.9 pen./KLOC
 ```
 
 ---
@@ -29,9 +31,15 @@ come **gate di qualità in CI/CD**.
   per categoria di impatto e per regola.
 - 🛠️ **Guida "come risolverlo"** per ogni segnalazione: passi operativi ed
   esempio di codice *prima/dopo*, sia nel report sia nel catalogo `/rules`.
-- 🖥️ **CLI** con report a colori, export **JSON** e **HTML** autonomo.
+- 🖥️ **CLI** con report a colori, export **JSON**, **HTML** autonomo e
+  **badge SVG** per il README.
 - 🌐 **Dashboard web** (Flask) per analizzare un percorso locale o un URL git.
-- ✅ **Gate per la CI**: `--min-score` fa fallire la build sotto soglia.
+- ✅ **Gate per la CI**: `--min-score` fa fallire la build sotto soglia, con
+  **GitHub Action** pronta all'uso (`action.yml`).
+- 🔇 **Governance delle segnalazioni**: soppressioni inline
+  (`# greenindex: ignore GCxxx`), configurazione per repository
+  (`.greenindex.toml`) e **baseline** per adottare il gate su codebase con
+  debito pregresso ("blocca solo le violazioni nuove").
 - 🌱 **Leggero per definizione**: nessun framework JS pesante, CSS inline,
   poche dipendenze.
 
@@ -86,10 +94,71 @@ Opzioni principali di `analyze`:
 |---|---|
 | `--json FILE` | Scrive un report JSON completo. |
 | `--html FILE` | Scrive un report HTML autonomo. |
+| `--badge FILE` | Scrive un badge SVG con punteggio e classe (per il README). |
 | `--min-score N` | Esce con codice 1 se il GreenIndex < N (gate CI). |
+| `--write-baseline [FILE]` | Fotografa le violazioni attuali in una baseline e salta il gate. |
+| `--baseline FILE` | Applica una baseline specifica (default: auto-rilevata nel repo). |
+| `--no-baseline` | Non applica nessuna baseline. |
 | `-k FLOAT` | Costante di scala della penalità (default 1.0). |
 | `--no-color` | Disabilita i colori ANSI. |
 | `--quiet` | Non stampa il report a terminale. |
+
+---
+
+## Governare le segnalazioni
+
+Ogni analizzatore euristico produce qualche falso positivo: senza una "valvola
+di sfogo" il primo falso positivo su una regola grave rende il gate CI
+inutilizzabile. GreenIndex offre tre livelli di controllo.
+
+### 1. Soppressione inline (una singola occorrenza)
+
+Un commento sulla riga silenzia la segnalazione, in qualunque linguaggio:
+
+```python
+time.sleep(backoff)   # greenindex: ignore GC003  (retry con backoff: voluto)
+```
+
+```sql
+SELECT * FROM config; -- greenindex: ignore
+```
+
+- `greenindex: ignore` — ignora **tutte** le regole sulla riga;
+- `greenindex: ignore GC003, GC040` — ignora solo le regole elencate;
+- `greenindex: ignore-file` — ignora l'intero file;
+- su una riga di **solo commento**, il marcatore vale per la riga successiva.
+
+### 2. Configurazione per repository (`.greenindex.toml`)
+
+Nella root del repository analizzato (in alternativa: `[tool.greenindex]`
+in `pyproject.toml`). Le opzioni CLI hanno sempre la precedenza.
+
+```toml
+[greenindex]
+disable   = ["GC041"]              # regole spente per tutto il repo
+exclude   = ["migrations/*", "vendor"]  # path esclusi dall'analisi
+min_score = 70                     # soglia del gate CI
+k         = 1.0                    # scala della severità del punteggio
+baseline  = ".greenindex-baseline.json"
+```
+
+Questo stesso repository si auto-analizza con un [`.greenindex.toml`](.greenindex.toml)
+che esclude gli esempi di anti-pattern citati nelle regole e nei test.
+
+### 3. Baseline (adottare il gate su codebase esistenti)
+
+Su un progetto con debito pregresso non serve azzerare 400 segnalazioni prima
+di attivare il gate: basta **non peggiorare**.
+
+```bash
+greenindex analyze . --write-baseline      # fotografa lo stato attuale
+git add .greenindex-baseline.json          # committa la baseline
+greenindex analyze . --min-score 90        # d'ora in poi contano solo le violazioni NUOVE
+```
+
+Le violazioni in baseline sono identificate da un fingerprint su
+(regola, file, contenuto della riga): spostare il codice non le "risveglia",
+ma ogni violazione nuova fa scattare il gate.
 
 ---
 
@@ -190,12 +259,19 @@ Formula del KPI:
 penalità   = Σ peso_gravità(violazione)
 KLOC       = righe_di_codice / 1000
 densità    = penalità / max(KLOC, 0.1)
-GreenIndex = clamp(100 − k · densità, 0, 100)   # k default = 1.0
+GreenIndex = 100 · e^(−k · densità / 100)       # k default = 1.0
 ```
 
 La densità normalizza la penalità sui KLOC, così un repository piccolo e uno
 grande restano confrontabili. Il minimo `0.1 KLOC` evita che snippet o progetti
 minuscoli producano densità infinite o sproporzionate.
+
+Il **decadimento esponenziale** coincide con la retta `100 − densità` per
+densità basse (a densità 10 la differenza è mezzo punto), ma non si azzera
+mai: densità 30 → 74, 100 → 37, 300 → 5, 600 → 0.2. Così il punteggio continua
+a discriminare anche tra progetti molto compromessi e ogni miglioramento muove
+sempre l'indicatore — chi passa da densità 300 a 150 vede il punteggio salire,
+invece di restare inchiodato a zero come con una formula lineare troncata.
 
 Classi di efficienza:
 
@@ -323,14 +399,38 @@ tre pilastri del green software:
 
 ## Integrazione in CI
 
-Esempio con GitHub Actions (incluso in `.github/workflows/greenindex.yml`):
+### GitHub Action (consigliata)
+
+Il repository include una **Action composita** (`action.yml`): tre righe di
+YAML e il gate è attivo.
+
+```yaml
+- uses: actions/checkout@v4
+- uses: actions/setup-python@v5
+  with: { python-version: "3.11" }
+- uses: leofurio/GreenIndex@main
+  with:
+    path: .
+    min-score: "70"
+    badge: greenindex-badge.svg        # opzionale
+    html-report: greenindex-report.html  # opzionale
+```
+
+Input disponibili: `path`, `min-score`, `badge`, `json-report`, `html-report`,
+`args` (argomenti extra passati a `greenindex analyze`). Report e badge vengono
+scritti **prima** della verifica della soglia, quindi sono disponibili come
+artifact anche quando il gate fallisce.
+
+### A mano
 
 ```yaml
 - run: pip install .
-- run: greenindex analyze greenindex --min-score 70
+- run: greenindex analyze . --min-score 70
 ```
 
-Se il GreenIndex scende sotto la soglia, la build fallisce.
+Se il GreenIndex scende sotto la soglia, la build fallisce. Il workflow di
+questo repository (`.github/workflows/greenindex.yml`) usa la Action su se
+stessa come dogfooding.
 
 ---
 
@@ -341,13 +441,18 @@ greenindex/
 ├── rules.py        # catalogo delle regole di consumo tecnologico
 ├── textutils.py    # rilevamento linguaggio, pulizia commenti/stringhe
 ├── analyzer.py     # scansione del repo + rilevatori (regex, AST, struttura)
+├── suppress.py     # soppressioni inline (`greenindex: ignore`)
+├── config.py       # configurazione per repository (.greenindex.toml)
+├── baseline.py     # baseline delle violazioni ("non peggiorare")
 ├── scoring.py      # calcolo del KPI GreenIndex e della classe A–G
+├── badge.py        # badge SVG con punteggio e classe
 ├── report.py       # rendering terminale / JSON / HTML
 ├── cli.py          # interfaccia a riga di comando
 └── web/            # dashboard Flask (template + CSS condivisi con l'HTML)
     ├── app.py      # factory dell'app (modalità locale / hosted)
     └── fetch.py    # download sicuro del tarball GitHub (no `git`, anti-SSRF)
 
+action.yml                 # GitHub Action composita (gate CI in 3 righe di YAML)
 api/index.py               # entrypoint serverless per Vercel
 vercel.json                # configurazione del deploy su Vercel
 examples/sample_project/   # progetto di esempio con violazioni volute
@@ -358,7 +463,7 @@ tests/                     # suite di test (pytest)
 
 ```bash
 greenindex analyze examples/sample_project        # progetto "cattivo" → classe G
-greenindex analyze greenindex                      # codice del tool → classe B
+greenindex analyze .                               # questo repository → classe A
 ```
 
 ---

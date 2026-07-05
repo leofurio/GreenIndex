@@ -1,25 +1,32 @@
 """Calcolo del KPI GreenIndex e della classe di efficienza energetica.
 
-Il punteggio parte da 100 e viene ridotto in funzione della *densità* di
-penalità (somma dei pesi di gravità per ogni 1000 righe di codice), così che
-repository grandi e piccoli siano confrontabili.
+Il punteggio parte da 100 e decade in funzione della *densità* di penalità
+(somma dei pesi di gravità per ogni 1000 righe di codice), così che repository
+grandi e piccoli siano confrontabili.
 
     penalità   = Σ gravità(violazione)
     densità    = penalità / max(KLOC, KLOC_min)
-    GreenIndex = clamp(100 - K · densità, 0, 100)
+    GreenIndex = 100 · e^(−K · densità / 100)
+
+Il decadimento esponenziale coincide con la vecchia formula lineare
+(100 − K·densità) per densità basse, ma non si azzera mai del tutto: anche tra
+progetti molto compromessi il punteggio continua a discriminare, e ogni
+miglioramento muove sempre l'indicatore (densità 30 → 74, 100 → 37, 300 → 5).
 
 Al punteggio è associata una classe A-G in stile etichetta energetica.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
 from .analyzer import AnalysisResult
 from .rules import CATEGORIES, Rule, Violation, rules_by_id
 
-# Costante di scala: con K=1.0 una densità di 50 penalità/KLOC -> punteggio 50.
+# Costante di scala del decadimento: con K=1.0 una densità di ~70 pen./KLOC
+# porta il punteggio a 50; K più alto rende la curva più severa.
 DEFAULT_K = 1.0
 # KLOC minimo per evitare che micro-repository esplodano in densità.
 MIN_KLOC = 0.1
@@ -163,7 +170,9 @@ def compute_green_index(result: AnalysisResult,
     code_lines = max(result.total_code_lines, 1)
     kloc = max(code_lines / 1000.0, MIN_KLOC)
     density = penalty / kloc
-    score = max(0.0, min(100.0, 100.0 - k * density))
+    # Decadimento esponenziale: ≈ 100 − K·densità per densità basse, ma la
+    # coda non satura a zero (vedi docstring del modulo).
+    score = max(0.0, min(100.0, 100.0 * math.exp(-k * density / 100.0)))
     score = round(score, 1)
 
     letter, color, label = grade_for_score(score)

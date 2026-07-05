@@ -73,7 +73,7 @@ def create_app(config: Optional[dict] = None):
     css_path = os.path.join(here, "static", "style.css")
     if os.path.exists(css_path):
         with open(css_path, "r", encoding="utf-8") as fh:
-            css_text = fh.read()
+            css_text = fh.read()  # greenindex: ignore GC010 (CSS inlinato una sola volta all'avvio)
 
     @app.context_processor
     def _inject_globals():

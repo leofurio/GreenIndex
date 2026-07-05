@@ -232,7 +232,7 @@ def _read_css() -> str:
     path = os.path.join(STATIC_DIR, "style.css")
     try:
         with open(path, "r", encoding="utf-8") as fh:
-            return fh.read()
+            return fh.read()  # greenindex: ignore GC010 (CSS del report, pochi KB)
     except OSError:
         return ""
 

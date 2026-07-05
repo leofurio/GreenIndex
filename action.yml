@@ -1,0 +1,62 @@
+name: "GreenIndex"
+description: >-
+  Calcola il GreenIndex di un repository (KPI di sostenibilità del codice,
+  0-100 con classe A-G) e opzionalmente fa fallire la build sotto soglia.
+author: "leofurio"
+branding:
+  icon: "zap"
+  color: "green"
+
+inputs:
+  path:
+    description: "Percorso da analizzare, relativo alla root del repository."
+    required: false
+    default: "."
+  min-score:
+    description: "Soglia del gate: la build fallisce se il GreenIndex è inferiore. Vuoto = nessun gate."
+    required: false
+    default: ""
+  badge:
+    description: "Se valorizzato, scrive il badge SVG in questo percorso."
+    required: false
+    default: ""
+  json-report:
+    description: "Se valorizzato, scrive il report JSON in questo percorso."
+    required: false
+    default: ""
+  html-report:
+    description: "Se valorizzato, scrive il report HTML in questo percorso."
+    required: false
+    default: ""
+  args:
+    description: "Argomenti aggiuntivi passati a 'greenindex analyze'."
+    required: false
+    default: ""
+
+runs:
+  using: "composite"
+  steps:
+    - name: Installa GreenIndex
+      shell: bash
+      run: python3 -m pip install --quiet "${{ github.action_path }}"
+
+    - name: Analizza con GreenIndex
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_MIN_SCORE: ${{ inputs.min-score }}
+        INPUT_BADGE: ${{ inputs.badge }}
+        INPUT_JSON: ${{ inputs.json-report }}
+        INPUT_HTML: ${{ inputs.html-report }}
+        INPUT_ARGS: ${{ inputs.args }}
+      run: |
+        cmd=(greenindex analyze "$INPUT_PATH" --no-color)
+        [ -n "$INPUT_MIN_SCORE" ] && cmd+=(--min-score "$INPUT_MIN_SCORE")
+        [ -n "$INPUT_BADGE" ] && cmd+=(--badge "$INPUT_BADGE")
+        [ -n "$INPUT_JSON" ] && cmd+=(--json "$INPUT_JSON")
+        [ -n "$INPUT_HTML" ] && cmd+=(--html "$INPUT_HTML")
+        if [ -n "$INPUT_ARGS" ]; then
+          # shellcheck disable=SC2206
+          cmd+=($INPUT_ARGS)
+        fi
+        "${cmd[@]}"

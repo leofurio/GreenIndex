@@ -16,11 +16,13 @@ Moduli principali:
 
 from __future__ import annotations
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 from .rules import Rule, Violation, DEFAULT_RULES, CATEGORIES  # noqa: E402
 from .analyzer import Analyzer, AnalysisResult  # noqa: E402
 from .scoring import GreenIndexResult, compute_green_index  # noqa: E402
+from .config import Config, load_config  # noqa: E402
+from .baseline import apply_baseline, load_baseline, write_baseline  # noqa: E402
 
 __all__ = [
     "__version__",
@@ -32,4 +34,9 @@ __all__ = [
     "AnalysisResult",
     "GreenIndexResult",
     "compute_green_index",
+    "Config",
+    "load_config",
+    "apply_baseline",
+    "load_baseline",
+    "write_baseline",
 ]

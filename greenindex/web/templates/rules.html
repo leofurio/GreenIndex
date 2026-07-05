@@ -21,7 +21,7 @@
       <pre><code>penalità   = Σ peso_gravità(violazione)
 KLOC       = righe_di_codice / 1000
 densità    = penalità / max(KLOC, 0.1)
-GreenIndex = clamp(100 − densità, 0, 100)</code></pre>
+GreenIndex = 100 · e^(−densità/100)</code></pre>
     </div>
     <div>
       <h3>Stima illustrativa</h3>

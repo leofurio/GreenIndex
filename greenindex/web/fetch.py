@@ -132,7 +132,7 @@ def _safe_extract(data: bytes, dest: str) -> None:
             if extracted is None:
                 continue
             with open(target_path, "wb") as fh:
-                fh.write(extracted.read())
+                fh.write(extracted.read())  # greenindex: ignore GC010 (dimensione già limitata da MAX_EXTRACTED_BYTES)
 
 
 def fetch_github_repo(target: str, token: Optional[str] = None) -> Tuple[str, str]:

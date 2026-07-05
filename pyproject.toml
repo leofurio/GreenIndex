@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "greenindex"
-version = "1.0.0"
+version = "1.1.0"
 description = "KPI di sostenibilità del codice: calcola il GreenIndex di un repository in base alle violazioni di regole di consumo tecnologico."
 readme = "README.md"
 requires-python = ">=3.8"
@@ -19,6 +19,7 @@ classifiers = [
 dependencies = [
     "Jinja2>=3.0",
     "Flask>=2.0",
+    "tomli>=1.1.0; python_version < '3.11'",
 ]
 
 [project.optional-dependencies]
