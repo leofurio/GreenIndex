@@ -8,7 +8,7 @@ on:
 jobs:
   # Le versioni estreme dichiarate in pyproject.toml (requires-python).
   compat:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # ubuntu-latest non offre più Python 3.8
     strategy:
       fail-fast: false
       matrix:
