@@ -44,7 +44,7 @@ def _resolve_repo(target: str) -> Iterator[Tuple[str, str]]:
         try:
             print(f"Clonazione di {target} …", file=sys.stderr)
             subprocess.run(
-                ["git", "clone", "--depth", "1", "--quiet", target, tmp],
+                ["git", "clone", "--depth", "1", "--quiet", "--", target, tmp],
                 check=True,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
@@ -83,12 +83,15 @@ def _resolve_baseline_path(args: argparse.Namespace, cfg,
 def _run_analyze(args: argparse.Namespace) -> int:
     try:
         with _resolve_repo(args.target) as (local_path, label):
+            if not os.path.exists(local_path):
+                print(f"Errore: percorso inesistente: {local_path}", file=sys.stderr)
+                return 2
             # La configurazione del repo fornisce i default; la CLI vince.
             cfg = load_config(local_path)
             k = args.k if args.k is not None else (cfg.k if cfg.k is not None else DEFAULT_K)
             min_score = args.min_score if args.min_score is not None else cfg.min_score
 
-            analyzer = Analyzer()
+            analyzer = Analyzer(include_tests=args.include_tests)
             result = analyzer.analyze(local_path)
 
             # Etichetta più leggibile: per i path locali mostra il nome cartella.
@@ -142,7 +145,9 @@ def _run_analyze(args: argparse.Namespace) -> int:
                 print(f"Badge SVG scritto in {args.badge}", file=sys.stderr)
 
             if result.errors and not args.quiet:
-                print(f"\n  ⚠ {len(result.errors)} avvisi durante l'analisi.", file=sys.stderr)
+                print(f"\n  ⚠ {len(result.errors)} avvisi durante l'analisi:", file=sys.stderr)
+                for message in result.errors[:10]:
+                    print(f"    {message}", file=sys.stderr)
 
             # Gate CI (saltato quando si sta generando la baseline).
             if (args.write_baseline is None and min_score is not None
@@ -213,6 +218,8 @@ def build_parser() -> argparse.ArgumentParser:
                               f"(default: {DEFAULT_BASELINE_FILENAME}) e salta il gate.")
     analyze.add_argument("--no-baseline", action="store_true",
                          help="Non applicare nessuna baseline, nemmeno se presente.")
+    analyze.add_argument("--include-tests", action="store_true",
+                         help="Conta nel punteggio anche il codice di test (escluso di default).")
     analyze.add_argument("--no-color", action="store_true", help="Disabilita i colori ANSI.")
     analyze.add_argument("--quiet", action="store_true", help="Non stampa il report a terminale.")
     analyze.set_defaults(func=_run_analyze)

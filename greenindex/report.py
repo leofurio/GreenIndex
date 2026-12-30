@@ -98,6 +98,12 @@ def render_terminal(index: GreenIndexResult, result: AnalysisResult,
           f"{index.total_violations} violazioni • "
           f"densità {index.density:.1f} pen./KLOC", "grey")
     )
+    if result.skipped_test_files:
+        lines.append(c(f"  {result.skipped_test_files} file di test esclusi "
+                       "(--include-tests per contarli)", "grey"))
+    if not result.code_files:
+        lines.append(c("  ⚠ Nessun file di codice riconosciuto: "
+                       "il punteggio non è significativo.", "yellow"))
     lines.append("")
 
     if not result.violations:
@@ -170,6 +176,7 @@ def to_json_dict(index: GreenIndexResult, result: AnalysisResult,
         "stats": {
             "total_files": result.total_files,
             "code_files": result.code_files,
+            "skipped_test_files": result.skipped_test_files,
             "total_code_lines": result.total_code_lines,
             "language_breakdown": result.language_breakdown,
         },

@@ -159,3 +159,44 @@ def test_file_stats_store_persists_and_accumulates(tmp_path):
     assert snap.kwh == pytest.approx(5.5)
     # Un nuovo store sullo stesso file rilegge i totali persistiti.
     assert FileStatsStore(str(tmp_path / "s.json")).snapshot().repos == 2
+
+
+# ------------------------------- sicurezza --------------------------------- #
+def test_parse_github_rejects_dot_segments():
+    assert parse_github_target("../repo") is None
+    assert parse_github_target("https://github.com/u/..") is None
+
+
+@pytest.mark.parametrize("private, allow, ok", [
+    (True, None, False), (False, None, True), (True, "1", True),
+])
+def test_server_token_does_not_expose_private_repos(monkeypatch, private, allow, ok):
+    import io
+    import json
+
+    from greenindex.web import fetch
+
+    def fake_urlopen(req, timeout):
+        if req.full_url.endswith("/tarball"):
+            return io.BytesIO(b"tar")
+        return io.BytesIO(json.dumps({"private": private}).encode())
+
+    monkeypatch.setattr(fetch.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.delenv("GREENINDEX_ALLOW_PRIVATE", raising=False)
+    if allow:
+        monkeypatch.setenv("GREENINDEX_ALLOW_PRIVATE", allow)
+    if ok:
+        assert fetch._download("u", "r", "token") == b"tar"
+    else:
+        with pytest.raises(fetch.FetchError):
+            fetch._download("u", "r", "token")
+
+
+def test_local_missing_path_is_an_error(local_client):
+    r = local_client.post("/analyze", data={"target": "/percorso/che/non/esiste"})
+    assert r.status_code == 400
+
+
+def test_oversized_request_is_rejected(hosted_client):
+    r = hosted_client.post("/analyze-snippet", data={"code": "x" * 2_000_000})
+    assert r.status_code == 413

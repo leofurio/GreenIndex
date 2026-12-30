@@ -8,6 +8,7 @@ La configurazione vive nel repository analizzato, in `.greenindex.toml`:
     k         = 1.0                      # costante di scala del punteggio
     min_score = 70                       # soglia per il gate CI
     baseline  = ".greenindex-baseline.json"
+    include_tests = false                # true = anche i test pesano sul punteggio
 
 In alternativa la stessa tabella può stare in `pyproject.toml` sotto
 `[tool.greenindex]`. Le opzioni passate da riga di comando hanno sempre la
@@ -41,9 +42,20 @@ class Config:
     k: Optional[float] = None
     min_score: Optional[float] = None
     baseline: Optional[str] = None
+    include_tests: bool = False
     # Percorso del file da cui è stata letta (None = nessuna config trovata).
     source: Optional[str] = None
     errors: List[str] = field(default_factory=list)
+
+
+def parse_toml(text: str) -> Optional[dict]:
+    """Interpreta un testo TOML; None se non valido o senza parser disponibile."""
+    if _toml is None:  # pragma: no cover
+        return None
+    try:
+        return _toml.loads(text)
+    except ValueError:
+        return None
 
 
 def load_config(root: str) -> Config:
@@ -69,7 +81,7 @@ def load_config(root: str) -> Config:
 def _has_content(cfg: Config) -> bool:
     return bool(cfg.disable or cfg.exclude or cfg.errors
                 or cfg.k is not None or cfg.min_score is not None
-                or cfg.baseline is not None)
+                or cfg.baseline is not None or cfg.include_tests)
 
 
 def _read_toml(path: str, table_path) -> Config:
@@ -109,6 +121,8 @@ def _read_toml(path: str, table_path) -> Config:
                 setattr(cfg, key, float(value))
             except (TypeError, ValueError):
                 cfg.errors.append(f"Valore non numerico per '{key}' nella configurazione.")
+
+    cfg.include_tests = table.get("include_tests") is True
 
     baseline = table.get("baseline")
     if baseline is not None:

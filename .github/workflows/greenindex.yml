@@ -6,6 +6,21 @@ on:
   pull_request:
 
 jobs:
+  # Le versioni estreme dichiarate in pyproject.toml (requires-python).
+  compat:
+    runs-on: ubuntu-24.04  # ubuntu-latest non offre più Python 3.8
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.8", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: pip install ".[dev]"
+      - run: pytest -q
+
   test-and-score:
     runs-on: ubuntu-latest
     steps:

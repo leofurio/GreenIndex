@@ -60,6 +60,8 @@ def create_app(config: Optional[dict] = None):
     )
     app.config.setdefault("HOSTED", os.environ.get("GREENINDEX_HOSTED") == "1")
     app.config.setdefault("INLINE_CSS", app.config["HOSTED"])
+    # Limite al corpo delle richieste (lo snippet URL-encoded può triplicare).
+    app.config["MAX_CONTENT_LENGTH"] = 4 * MAX_SNIPPET_BYTES
     if config:
         app.config.update(config)
 
@@ -102,6 +104,8 @@ def create_app(config: Optional[dict] = None):
 
     def _analyze_repo(target: str):
         with _resolve(target) as (path, label):
+            if not os.path.exists(path):
+                raise FetchError(f"Percorso inesistente: {path}")
             result = Analyzer().analyze(path)
             return compute_green_index(result), result, label
 

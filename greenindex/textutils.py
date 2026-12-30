@@ -15,7 +15,8 @@ con spazi), così le segnalazioni mantengono i numeri di riga corretti.
 from __future__ import annotations
 
 import os
-from typing import Dict, Optional
+import re
+from typing import Dict, List, Optional, Tuple
 
 # Estensione -> linguaggio canonico.
 EXT_LANGUAGE: Dict[str, str] = {
@@ -89,131 +90,92 @@ def detect_language(path: str) -> Optional[str]:
     return EXT_LANGUAGE.get(ext.lower())
 
 
+# --------------------------------------------------------------------------- #
+# Tokenizer minimale: riconosce solo commenti e stringhe.
+#
+# Ogni linguaggio ha un'unica regex con i gruppi `c` (commento) e `s` (stringa).
+# Scorrere il file con una regex compilata, invece che carattere per carattere,
+# riduce di molto la CPU usata dall'analisi.
+# --------------------------------------------------------------------------- #
+_BLOCK = r"/\*.*?(?:\*/|\Z)"
+_TRIPLE_D = r'"""[^"\\]*(?:(?:\\.|"(?!""))[^"\\]*)*(?:"""|\Z)'
+_TRIPLE_S = r"'''[^'\\]*(?:(?:\\.|'(?!''))[^'\\]*)*(?:'''|\Z)"
+# Una stringa normale non attraversa i newline (salvo escape).
+_DQ = r'"(?:\\.|[^"\\\n])*"?'
+_SQ = r"'(?:\\.|[^'\\\n])*'?"
+_BACKTICK_LINE = r"`(?:\\.|[^`\\\n])*`?"
+# Regex literal JS: solo dove può iniziare un'espressione, non dopo un operando.
+_JS_REGEX = (r"(?<=[(,=:\[!&|?;{}])[ \t]*/(?![*/])"
+             r"(?:\\[^\n]|\[(?:\\[^\n]|[^\]\\\n])*\]|[^/\\\[\n])+/")
+
+_CommentsAndStrings = Tuple[Tuple[str, ...], Tuple[str, ...]]
+_C_COMMENTS = (r"//[^\n]*", _BLOCK)
+_JS: _CommentsAndStrings = (
+    _C_COMMENTS, (_JS_REGEX, r"`(?:\\.|[^`\\])*(?:`|\Z)", _DQ, _SQ))
+_C: _CommentsAndStrings = (_C_COMMENTS, (_DQ, r"(?<!\d)" + _SQ))  # 1'000 non è una stringa
+_TRIPLE_QUOTED_C: _CommentsAndStrings = (_C_COMMENTS, (_TRIPLE_D, _DQ, _SQ))
+
+_LEXICON: Dict[Optional[str], _CommentsAndStrings] = {
+    "javascript": _JS,
+    "typescript": _JS,
+    "c": _C,
+    "cpp": _C,
+    "java": _TRIPLE_QUOTED_C,
+    "kotlin": _TRIPLE_QUOTED_C,
+    "scala": _TRIPLE_QUOTED_C,
+    "swift": _TRIPLE_QUOTED_C,
+    "csharp": (_C_COMMENTS, (r'@"(?:""|[^"])*(?:"|\Z)', _TRIPLE_D, _DQ, _SQ)),
+    "go": (_C_COMMENTS, (r"`[^`]*(?:`|\Z)", _DQ, _SQ)),
+    # In Rust l'apostrofo introduce anche i lifetime ('a), che non sono stringhe.
+    "rust": (_C_COMMENTS, (r'\br(?P<h>\#*)".*?"(?P=h)', r'"(?:\\.|[^"\\])*"?',
+                           r"'(?:\\[^\n]{1,9}?|[^'\\\n])'")),
+    "php": (_C_COMMENTS + (r"\#(?!\[)[^\n]*",), (_DQ, _SQ, _BACKTICK_LINE)),
+    "python": ((r"\#[^\n]*",), (_TRIPLE_D, _TRIPLE_S, _DQ, _SQ)),
+    "ruby": ((r"^=begin\b.*?(?:^=end\b[^\n]*|\Z)", r"\#[^\n]*"), (_DQ, _SQ, _BACKTICK_LINE)),
+    "sql": ((r"--[^\n]*", _BLOCK), (_DQ, _SQ)),
+    # `//` è un commento solo in SCSS/Less; lo spazio prima esclude gli URL.
+    "css": ((_BLOCK, r"(?:^|(?<=\s))//[^\n]*"), (_DQ, _SQ)),
+    "html": ((r"<!--.*?(?:-->|\Z)",), ()),
+    "yaml": ((r"(?:^|(?<=\s))\#[^\n]*",), (r"(?<!\w)" + _DQ, r"(?<!\w)" + _SQ)),
+    "toml": ((r"\#[^\n]*",), (_TRIPLE_D, _TRIPLE_S, _DQ, _SQ)),
+    "ini": ((r"^[ \t]*[;\#][^\n]*",), ()),
+    "json": ((), (_DQ,)),
+    "dockerfile": ((r"^[ \t]*\#[^\n]*",), (_DQ, _SQ)),
+    None: ((r"\#[^\n]*",), (_DQ, _SQ)),
+}
+
+
+def _build_lexer(spec: _CommentsAndStrings) -> "re.Pattern[str]":
+    comments, strings = spec
+    groups = []
+    if comments:
+        groups.append("(?P<c>" + "|".join(comments) + ")")
+    if strings:
+        groups.append("(?P<s>" + "|".join(strings) + ")")
+    return re.compile("|".join(groups), re.DOTALL | re.MULTILINE)
+
+
+_LEXERS = {lang: _build_lexer(spec) for lang, spec in _LEXICON.items()}
+
+# Tutto ciò che non è un separatore di riga per str.splitlines().
+_NOT_EOL_RE = re.compile(r"[^\r\n\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
+
+
+def _blank(text: str) -> str:
+    """Sostituisce il testo con spazi, preservando le righe."""
+    return _NOT_EOL_RE.sub(" ", text)
+
+
 def _scrub(source: str, language: Optional[str], keep_strings: bool) -> str:
-    """Sostituisce commenti (ed eventualmente stringhe) con spazi.
+    """Sostituisce commenti (ed eventualmente stringhe) con spazi."""
+    lexer = _LEXERS.get(language, _LEXERS[None])
 
-    Preserva i caratteri di newline per non alterare la numerazione di riga.
-    """
-    if not source:
-        return source
+    def replace(m: "re.Match[str]") -> str:
+        if keep_strings and m.lastgroup != "c":
+            return m.group()
+        return _blank(m.group())
 
-    is_c_like = language in C_LIKE
-    is_python = language == "python"
-    is_ruby = language == "ruby"
-    is_sql = language == "sql"
-    # Linguaggi con commenti '#': python, ruby, yaml, shell, dockerfile.
-    hash_comment = language in {"python", "ruby", "yaml", "dockerfile"} or language is None
-    # Commenti SQL con '--'.
-    dash_comment = is_sql
-
-    out = []
-    i = 0
-    n = len(source)
-    state = "code"  # code | line_comment | block_comment | string
-    string_quote = ""
-    # Per le triple-quote di Python.
-    triple = ""
-
-    def emit(ch: str) -> None:
-        # Mantiene i newline, sostituisce il resto con spazio quando si "cancella".
-        out.append(ch)
-
-    while i < n:
-        ch = source[i]
-        nxt = source[i + 1] if i + 1 < n else ""
-
-        if state == "code":
-            # Inizio commento di riga //.
-            if is_c_like and ch == "/" and nxt == "/":
-                state = "line_comment"
-                emit(" "); emit(" "); i += 2; continue
-            # Inizio commento di blocco /* */.
-            if is_c_like and ch == "/" and nxt == "*":
-                state = "block_comment"
-                emit(" "); emit(" "); i += 2; continue
-            # Commenti con '#'.
-            if hash_comment and ch == "#":
-                state = "line_comment"
-                emit(" "); i += 1; continue
-            # Commenti SQL '--'.
-            if dash_comment and ch == "-" and nxt == "-":
-                state = "line_comment"
-                emit(" "); emit(" "); i += 2; continue
-            # Triple-quote Python.
-            if is_python and ch in "\"'" and source[i:i + 3] in {'"""', "'''"}:
-                triple = source[i:i + 3]
-                state = "string"
-                string_quote = triple
-                emit(ch if keep_strings else " ")
-                emit(source[i + 1] if keep_strings else " ")
-                emit(source[i + 2] if keep_strings else " ")
-                i += 3
-                continue
-            # Stringhe normali.
-            if ch in "\"'" or (is_ruby and ch == "`") or (is_c_like and ch == "`"):
-                state = "string"
-                string_quote = ch
-                triple = ""
-                emit(ch if keep_strings else " ")
-                i += 1
-                continue
-            emit(ch)
-            i += 1
-            continue
-
-        if state == "line_comment":
-            if ch == "\n":
-                state = "code"
-                emit("\n")
-            else:
-                emit(" ")
-            i += 1
-            continue
-
-        if state == "block_comment":
-            if ch == "*" and nxt == "/":
-                state = "code"
-                emit(" "); emit(" "); i += 2
-            else:
-                emit("\n" if ch == "\n" else " ")
-                i += 1
-            continue
-
-        if state == "string":
-            # Escape.
-            if ch == "\\" and not triple:
-                emit(ch if keep_strings else " ")
-                if i + 1 < n:
-                    nx = source[i + 1]
-                    emit(nx if keep_strings else ("\n" if nx == "\n" else " "))
-                i += 2
-                continue
-            # Fine triple-quote.
-            if triple and source[i:i + 3] == triple:
-                state = "code"
-                emit(source[i] if keep_strings else " ")
-                emit(source[i + 1] if keep_strings else " ")
-                emit(source[i + 2] if keep_strings else " ")
-                i += 3
-                triple = ""
-                continue
-            # Fine stringa normale.
-            if not triple and ch == string_quote:
-                state = "code"
-                emit(ch if keep_strings else " ")
-                i += 1
-                continue
-            # Una stringa normale non attraversa i newline.
-            if not triple and ch == "\n":
-                state = "code"
-                emit("\n")
-                i += 1
-                continue
-            emit(ch if keep_strings else ("\n" if ch == "\n" else " "))
-            i += 1
-            continue
-
-    return "".join(out)
+    return lexer.sub(replace, source)
 
 
 def strip_comments(source: str, language: Optional[str]) -> str:
@@ -224,6 +186,12 @@ def strip_comments(source: str, language: Optional[str]) -> str:
 def mask_code(source: str, language: Optional[str]) -> str:
     """Rimuove commenti e contenuto delle stringhe (analisi strutturale)."""
     return _scrub(source, language, keep_strings=False)
+
+
+def string_spans(source: str, language: Optional[str]) -> List[Tuple[int, int]]:
+    """Intervalli (inizio, fine) delle stringhe letterali, in ordine."""
+    lexer = _LEXERS.get(language, _LEXERS[None])
+    return [m.span() for m in lexer.finditer(source) if m.lastgroup != "c"]
 
 
 def count_code_lines(source: str) -> int:

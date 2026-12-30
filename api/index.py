@@ -1,7 +1,6 @@
 """Entrypoint serverless per Vercel (runtime @vercel/python).
 
 Vercel rileva la variabile WSGI ``app`` a livello di modulo e la serve.
-Tutte le richieste vengono instradate qui da ``vercel.json``.
 """
 
 import os

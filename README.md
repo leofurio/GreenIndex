@@ -14,8 +14,8 @@ GreenIndex. Il KPI è pensato per essere usato sia come cruscotto visuale sia
 come **gate di qualità in CI/CD**.
 
 ```
-  GreenIndex:  97.1/100  █████████████████████████████░  classe A (Eccellente)
-  3098 righe di codice • 22 file di codice • 3 violazioni • densità 2.9 pen./KLOC
+  GreenIndex:  99.0/100  ██████████████████████████████  classe A (Eccellente)
+  2870 righe di codice • 22 file di codice • 1 violazioni • densità 1.0 pen./KLOC
 ```
 
 ---
@@ -99,6 +99,7 @@ Opzioni principali di `analyze`:
 | `--write-baseline [FILE]` | Fotografa le violazioni attuali in una baseline e salta il gate. |
 | `--baseline FILE` | Applica una baseline specifica (default: auto-rilevata nel repo). |
 | `--no-baseline` | Non applica nessuna baseline. |
+| `--include-tests` | Conta nel punteggio anche il codice di test (escluso di default). |
 | `-k FLOAT` | Costante di scala della penalità (default 1.0). |
 | `--no-color` | Disabilita i colori ANSI. |
 | `--quiet` | Non stampa il report a terminale. |
@@ -140,10 +141,17 @@ exclude   = ["migrations/*", "vendor"]  # path esclusi dall'analisi
 min_score = 70                     # soglia del gate CI
 k         = 1.0                    # scala della severità del punteggio
 baseline  = ".greenindex-baseline.json"
+include_tests = false              # true = anche i test pesano sul punteggio
 ```
 
 Questo stesso repository si auto-analizza con un [`.greenindex.toml`](.greenindex.toml)
 che esclude gli esempi di anti-pattern citati nelle regole e nei test.
+
+**Codice di test.** Di default i file di test (cartelle `test`, `tests`,
+`__tests__`, `spec`, `testdata` e nomi come `test_*.py`, `*.spec.ts`,
+`*Test.java`) non contano: non girano in produzione e falserebbero sia le
+violazioni sia le righe di codice. Il report indica quanti ne sono stati esclusi;
+per contarli usa `--include-tests` o `include_tests = true`.
 
 ### 3. Baseline (adottare il gate su codebase esistenti)
 
@@ -226,8 +234,11 @@ scaricato come tarball via HTTPS (`app.py` → `greenindex.web.fetch`).
 
 **Variabili d'ambiente (opzionali):**
 
-- `GITHUB_TOKEN` — alza il limite di richieste all'API di GitHub (e consente i
-  repository privati a cui il token ha accesso).
+- `GITHUB_TOKEN` — alza il limite di richieste all'API di GitHub. I repository
+  privati a cui il token ha accesso restano rifiutati, perché chiunque visiti la
+  demo potrebbe leggerne il codice nei report.
+- `GREENINDEX_ALLOW_PRIVATE=1` — li consente; usalo solo se il deploy è protetto
+  da autenticazione.
 
 **Limiti della demo serverless:** solo repository GitHub pubblici, tarball
 ≤ 30 MB / ≤ 6000 file, timeout della funzione serverless (≈10 s sul piano
@@ -261,6 +272,8 @@ KLOC       = righe_di_codice / 1000
 densità    = penalità / max(KLOC, 0.1)
 GreenIndex = 100 · e^(−k · densità / 100)       # k default = 1.0
 ```
+
+Le `righe_di_codice` escludono righe vuote, commenti e docstring.
 
 La densità normalizza la penalità sui KLOC, così un repository piccolo e uno
 grande restano confrontabili. Il minimo `0.1 KLOC` evita che snippet o progetti
@@ -324,10 +337,10 @@ Le regole sono raggruppate per categoria d'impatto:
 
 | ID | Categoria | Regola | Gravità | Cosa intercetta |
 |---|---|---|:---:|---|
-| GC001 | Calcolo / CPU | Cicli annidati | media | Complessità O(n²) o peggiore su Python e linguaggi C-like. |
+| GC001 | Calcolo / CPU | Cicli annidati | media | Complessità O(n²) o peggiore su Python e linguaggi C-like. In Python non segnala chi scorre il contenuto dell'elemento esterno (`for riga in tabella: for cella in riga`). |
 | GC002 | Calcolo / CPU | Concatenazione di stringhe in un ciclo | minore | `+=` su stringhe dentro loop Python. |
-| GC003 | Calcolo / CPU | Busy-wait / polling attivo | alta | `while True` con `sleep`, preferibile con eventi/queue. |
-| GC004 | Calcolo / CPU | Regex (ri)compilata dentro un ciclo | minore | `re.compile/search/sub/...` in loop: precompila fuori. |
+| GC003 | Calcolo / CPU | Busy-wait / polling attivo | alta | `while True` con `sleep` (esclusi i retry con backoff), preferibile con eventi/queue. |
+| GC004 | Calcolo / CPU | Regex (ri)compilata dentro un ciclo | minore | `re.compile/search/sub/...` con pattern fisso in loop: precompila fuori. |
 | GC005 | Calcolo / CPU | `time.sleep()` in funzione async | media | Sleep bloccante che ferma l'event loop; usa `await asyncio.sleep`. |
 | GC006 | Calcolo / CPU | Iterazione pandas con `iterrows()` | minore | Iterazione riga-per-riga lenta; preferisci la vettorizzazione. |
 | GC007 | Calcolo / CPU | Ordinamento dentro un ciclo | minore | `sorted()`/`.sort()` ripetuto a ogni iterazione. |
@@ -335,7 +348,7 @@ Le regole sono raggruppate per categoria d'impatto:
 | GC009 | Calcolo / CPU | Ricorsione senza memoizzazione | minore | Auto-chiamate multiple senza cache (rischio esponenziale). |
 | GC010 | Memoria | Lettura dell'intero file in memoria | minore | `read()`, `readlines()`, `readFileSync`, `file_get_contents`. |
 | GC011 | Memoria | Risorsa file non chiusa | media | `open()` Python senza context manager `with`. |
-| GC012 | Memoria | Materializzazione inutile di una lista | minore | `sum/any/all/min/max/join([...])`: usa un generatore. |
+| GC012 | Memoria | Materializzazione inutile di una lista | minore | `sum/any/all/min/max([...])`: usa un generatore. |
 | GC013 | Memoria | `copy.deepcopy()` dentro un ciclo | minore | Copie profonde ripetute: copia fuori dal loop. |
 | GC020 | Rete & I/O | Chiamata di rete dentro un ciclo | alta | HTTP ripetuto in loop Python. |
 | GC021 | Rete & I/O | Query al DB dentro un ciclo (N+1) | alta | Query/ORM/fetch ripetuti per elemento. |
@@ -454,7 +467,7 @@ greenindex/
 
 action.yml                 # GitHub Action composita (gate CI in 3 righe di YAML)
 api/index.py               # entrypoint serverless per Vercel
-vercel.json                # configurazione del deploy su Vercel
+app.py                     # entrypoint Flask rilevato da Vercel
 examples/sample_project/   # progetto di esempio con violazioni volute
 tests/                     # suite di test (pytest)
 ```
