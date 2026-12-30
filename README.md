@@ -15,7 +15,7 @@ come **gate di qualità in CI/CD**.
 
 ```
   GreenIndex:  99.0/100  ██████████████████████████████  classe A (Eccellente)
-  2870 righe di codice • 22 file di codice • 1 violazioni • densità 1.0 pen./KLOC
+  3053 righe di codice • 23 file di codice • 1 violazioni • densità 1.0 pen./KLOC
 ```
 
 ---
@@ -350,8 +350,8 @@ Le regole sono raggruppate per categoria d'impatto:
 | GC011 | Memoria | Risorsa file non chiusa | media | `open()` Python senza context manager `with`. |
 | GC012 | Memoria | Materializzazione inutile di una lista | minore | `sum/any/all/min/max([...])`: usa un generatore. |
 | GC013 | Memoria | `copy.deepcopy()` dentro un ciclo | minore | Copie profonde ripetute: copia fuori dal loop. |
-| GC020 | Rete & I/O | Chiamata di rete dentro un ciclo | alta | HTTP ripetuto in loop Python. |
-| GC021 | Rete & I/O | Query al DB dentro un ciclo (N+1) | alta | Query/ORM/fetch ripetuti per elemento. |
+| GC020 | Rete & I/O | Chiamata di rete dentro un ciclo | alta | HTTP ripetuto in loop Python, JavaScript e TypeScript (anche in `map`/`forEach`). |
+| GC021 | Rete & I/O | Query al DB dentro un ciclo (N+1) | alta | Query/ORM ripetuti per elemento in Python, JavaScript e TypeScript (SQL, Prisma, Mongoose, Sequelize, TypeORM). |
 | GC022 | Rete & I/O | Richiesta HTTP Python senza timeout | minore | `requests.*(...)` senza `timeout`. |
 | GC023 | Rete & I/O | Richiesta HTTP JavaScript senza timeout/abort | minore | `fetch`/`axios` senza `timeout`, `signal` o `AbortController`. |
 | GC030 | Dati & Storage | `SELECT *` | minore | Query che trasferiscono colonne non necessarie. |
@@ -454,6 +454,7 @@ greenindex/
 ├── rules.py        # catalogo delle regole di consumo tecnologico
 ├── textutils.py    # rilevamento linguaggio, pulizia commenti/stringhe
 ├── analyzer.py     # scansione del repo + rilevatori (regex, AST, struttura)
+├── jsloops.py      # chiamate di rete e query nei cicli JavaScript/TypeScript
 ├── suppress.py     # soppressioni inline (`greenindex: ignore`)
 ├── config.py       # configurazione per repository (.greenindex.toml)
 ├── baseline.py     # baseline delle violazioni ("non peggiorare")
