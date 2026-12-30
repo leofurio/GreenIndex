@@ -215,7 +215,7 @@ DEFAULT_RULES: List[Rule] = [
         category="network",
         severity=SEV_MAJOR,
         detector="python_ast",
-        languages=("python",),
+        languages=("python", "javascript", "typescript"),
         description=(
             "Effettuare richieste HTTP in un ciclo moltiplica latenza, "
             "traffico ed energia di rete."
@@ -231,7 +231,7 @@ DEFAULT_RULES: List[Rule] = [
         category="network",
         severity=SEV_MAJOR,
         detector="python_ast",
-        languages=("python",),
+        languages=("python", "javascript", "typescript"),
         description=(
             "Il pattern N+1 esegue una query per ogni elemento, generando "
             "un carico inutile sul database."
@@ -1136,6 +1136,10 @@ FIX_GUIDES: Dict[str, FixGuide] = {
         good=(
             "r = requests.get(\"/api/users\", params={\"ids\": \",\".join(ids)})"
         ),
+        note=(
+            "In JavaScript vale lo stesso per ids.map(id => fetch(...)): "
+            "Promise.all riduce l'attesa, ma non il numero di richieste."
+        ),
     ),
     "GC021": FixGuide(
         steps=(
@@ -1154,6 +1158,10 @@ FIX_GUIDES: Dict[str, FixGuide] = {
             "libri = db.query(\n"
             "    \"SELECT * FROM libri WHERE autore_id IN (...)\", ids)\n"
             "# poi raggruppa in memoria per autore_id"
+        ),
+        note=(
+            "Con Prisma usa include oppure where: { id: { in: ids } }; con "
+            "Mongoose populate() oppure { _id: { $in: ids } }."
         ),
     ),
     "GC022": FixGuide(

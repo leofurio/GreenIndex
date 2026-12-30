@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Tuple
 
 from .config import load_config, parse_toml
+from .jsloops import find_repeated_calls
 from .rules import DEFAULT_RULES, Rule, Violation, rules_by_id
 from .suppress import parse_suppressions
 from .textutils import (
@@ -547,13 +548,21 @@ class _Source:
         """Righe di codice: esclude righe vuote, commenti e docstring."""
         return sum(1 for line in self.cleaned_lines if line.strip())
 
-    def _offset(self, line_idx: int, column: int) -> int:
+    def _starts(self) -> List[int]:
         if self._line_starts is None:
             starts = [0]
             for line in self.cleaned.splitlines(keepends=True):
                 starts.append(starts[-1] + len(line))
             self._line_starts = starts
-        return self._line_starts[line_idx] + column
+        return self._line_starts
+
+    def _offset(self, line_idx: int, column: int) -> int:
+        return self._starts()[line_idx] + column
+
+    def position(self, offset: int) -> Tuple[int, int]:
+        """(indice di riga, colonna) di una posizione nel sorgente."""
+        idx = bisect_right(self._starts(), offset) - 1
+        return idx, offset - self._starts()[idx]
 
     def context(self, scope: str, line_idx: int, column: int) -> str:
         """Testo in cui cercare `require_absent` a partire da un match."""
@@ -798,6 +807,8 @@ class Analyzer:
             self._check_nested_loops(rel, src, result)
             if language == "python":
                 self._apply_python_ast(rel, src, result)
+            elif language in ("javascript", "typescript"):
+                self._check_js_calls_in_loops(rel, src, result)
 
         self._scan_manifest(rel, source, result)
 
@@ -875,6 +886,29 @@ class Analyzer:
                     line=line_no,
                     snippet=snippet[:200],
                     message="Ciclo annidato dentro un altro ciclo.",
+                )
+            )
+
+    # ------------------------------------------------------------------ #
+    def _check_js_calls_in_loops(self, rel: str, src: _Source, result: AnalysisResult) -> None:
+        if not ({"GC020", "GC021"} & self.enabled_ids):
+            return
+        messages = {
+            "GC020": "Chiamata di rete '{}' dentro un ciclo.",
+            "GC021": "Possibile query al DB ('{}') dentro un ciclo: pattern N+1.",
+        }
+        for rule_id, offset, call in find_repeated_calls(src.masked):
+            if rule_id not in self.enabled_ids:
+                continue
+            idx, column = src.position(offset)
+            result.violations.append(
+                Violation(
+                    rule_id=rule_id,
+                    path=rel,
+                    line=idx + 1,
+                    column=column + 1,
+                    snippet=src.lines[idx].strip()[:200],
+                    message=messages[rule_id].format(call),
                 )
             )
 

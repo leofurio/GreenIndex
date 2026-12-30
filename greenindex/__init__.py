@@ -16,7 +16,7 @@ Moduli principali:
 
 from __future__ import annotations
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 
 from .rules import Rule, Violation, DEFAULT_RULES, CATEGORIES  # noqa: E402
 from .analyzer import Analyzer, AnalysisResult  # noqa: E402
