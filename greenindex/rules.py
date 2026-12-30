@@ -96,6 +96,11 @@ class Rule:
     # Se valorizzato, la riga deve corrispondere a `pattern` ma NON contenere
     # questo secondo pattern (utile per "chiamata senza timeout", ecc.).
     require_absent: Optional[str] = None
+    # Dove cercare `require_absent`: "line" (la riga), "call" (l'intera chiamata,
+    # anche su più righe) o "sql" (l'intera istruzione SQL).
+    absent_scope: str = "line"
+    # Se True il pattern si applica al solo codice, ignorando le stringhe.
+    code_only: bool = False
     flags: int = 0
 
     @property
@@ -166,8 +171,8 @@ DEFAULT_RULES: List[Rule] = [
         detector="python_ast",
         languages=("python",),
         description=(
-            "Un ciclo 'while True' con sleep tiene la CPU occupata in polling "
-            "invece di restare in attesa di un evento."
+            "Un ciclo 'while True' con sleep risveglia la CPU a intervalli fissi "
+            "anche quando non c'è lavoro, invece di attendere un evento."
         ),
         remediation=(
             "Usa meccanismi event-driven (queue, condition, async, webhook) "
@@ -183,6 +188,7 @@ DEFAULT_RULES: List[Rule] = [
         detector="regex",
         languages=("python", "javascript", "typescript", "php", "ruby"),
         pattern=r"\.readlines\(|\.read\(\s*\)|readFileSync\(|file_get_contents\(",
+        code_only=True,
         description=(
             "Caricare interamente un file in memoria non scala: il consumo "
             "cresce con la dimensione del file."
@@ -243,7 +249,9 @@ DEFAULT_RULES: List[Rule] = [
         detector="regex",
         languages=("python",),
         pattern=r"\brequests\.(get|post|put|delete|patch|head)\s*\(",
-        require_absent=r"timeout",
+        code_only=True,
+        require_absent=r"timeout|\*\*",  # **kwargs: non verificabile staticamente
+        absent_scope="call",
         description=(
             "Richieste senza timeout possono bloccare thread e risorse a "
             "tempo indeterminato in caso di servizi lenti."
@@ -258,7 +266,9 @@ DEFAULT_RULES: List[Rule] = [
         detector="regex",
         languages=("javascript", "typescript"),
         pattern=r"\b(fetch|axios\.(get|post|put|delete|patch|request))\s*\(",
+        code_only=True,
         require_absent=r"(timeout|signal|AbortController)",
+        absent_scope="call",
         description=(
             "Chiamate HTTP JavaScript senza timeout o AbortController possono "
             "restare appese e trattenere risorse lato client/server."
@@ -294,6 +304,8 @@ DEFAULT_RULES: List[Rule] = [
         languages=("sql", "python", "javascript", "typescript", "java", "php",
                    "ruby", "go", "csharp", "c", "cpp", "kotlin", "scala", "rust"),
         pattern=r"select\s+.+\s+from\s+\w+\s*(;|\"|')",
+        require_absent=r"\b(where|limit)\b",
+        absent_scope="sql",
         flags=re.IGNORECASE,
         description=(
             "Scansionare intere tabelle senza WHERE/LIMIT spreca I/O e "
@@ -309,7 +321,9 @@ DEFAULT_RULES: List[Rule] = [
         detector="regex",
         languages=("sql", "python", "javascript", "typescript", "java", "php",
                    "ruby", "go", "csharp", "c", "cpp", "kotlin", "scala", "rust"),
-        pattern=r"\b(update\s+\w+\s+set|delete\s+from\s+\w+)\b(?![^;\n]*(\bwhere\b|\blimit\b))",
+        pattern=r"\b(update\s+\w+\s+set|delete\s+from\s+\w+)\b",
+        require_absent=r"\b(where|limit)\b",
+        absent_scope="sql",
         flags=re.IGNORECASE,
         description=(
             "UPDATE o DELETE non filtrati possono modificare/scansionare intere "
@@ -326,6 +340,7 @@ DEFAULT_RULES: List[Rule] = [
         detector="regex",
         languages=("python", "javascript", "typescript"),
         pattern=r"^\s*print\s*\(|console\.(log|debug|info)\s*\(",
+        code_only=True,
         description=(
             "Output di debug in produzione genera I/O continuo e log "
             "voluminosi che consumano CPU e storage."
@@ -339,6 +354,7 @@ DEFAULT_RULES: List[Rule] = [
         severity=SEV_LOW,
         detector="regex",
         pattern=r"\b(logging|logger|log)\.debug\s*\(",
+        code_only=True,
         description=(
             "Logging verboso lasciato attivo aumenta I/O su disco/rete e "
             "il volume di dati da conservare."
@@ -354,6 +370,7 @@ DEFAULT_RULES: List[Rule] = [
         detector="regex",
         languages=("python",),
         pattern=r"^\s*from\s+[\w\.]+\s+import\s+\*",
+        code_only=True,
         description=(
             "'import *' carica simboli non necessari, aumentando memoria e "
             "tempo di import."
@@ -516,8 +533,9 @@ DEFAULT_RULES: List[Rule] = [
         detector="python_ast",
         languages=("python",),
         description=(
-            "Compilare o usare una regex (re.compile/search/match/sub/findall) "
-            "dentro un ciclo ricompila il pattern a ogni iterazione, sprecando CPU."
+            "Usare re.compile/search/match/sub/findall con un pattern fisso dentro "
+            "un ciclo ripete a ogni iterazione la ricerca nella cache di re (e la "
+            "compilazione, se il pattern ne è uscito), sprecando CPU."
         ),
         remediation=(
             "Compila la regex UNA volta con re.compile() fuori dal ciclo e "
@@ -545,6 +563,7 @@ DEFAULT_RULES: List[Rule] = [
         detector="regex",
         languages=("python",),
         pattern=r"\.iterrows\s*\(",
+        code_only=True,
         description=(
             "iterrows() itera un DataFrame riga per riga in Python puro: è "
             "ordini di grandezza più lento (e più energivoro) delle operazioni "
@@ -613,7 +632,7 @@ DEFAULT_RULES: List[Rule] = [
         detector="python_ast",
         languages=("python",),
         description=(
-            "Passare una list-comprehension a sum/any/all/min/max/join crea "
+            "Passare una list-comprehension a sum/any/all/min/max crea "
             "una lista temporanea in memoria invece di consumare un generatore."
         ),
         remediation=(
@@ -1075,11 +1094,15 @@ FIX_GUIDES: Dict[str, FixGuide] = {
     "GC012": FixGuide(
         steps=(
             "Togli le parentesi quadre per passare un generatore.",
-            "sum/any/all/min/max/join consumano direttamente l'iteratore.",
+            "sum/any/all/min/max consumano direttamente l'iteratore.",
         ),
         language="python",
         bad=("totale = sum([x * 2 for x in numeri])"),
         good=("totale = sum(x * 2 for x in numeri)"),
+        note=(
+            "Non vale per ''.join(...): join converte comunque il generatore in "
+            "una sequenza, quindi lì la lista è la scelta più efficiente."
+        ),
     ),
     "GC013": FixGuide(
         steps=(

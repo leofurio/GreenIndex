@@ -15,8 +15,10 @@ Sicurezza (importante per un deploy pubblico):
 from __future__ import annotations
 
 import io
+import json
 import os
 import re
+import shutil
 import tarfile
 import tempfile
 import urllib.error
@@ -25,7 +27,8 @@ from typing import Optional, Tuple
 from urllib.parse import urlparse
 
 ALLOWED_HOSTS = {"github.com", "www.github.com"}
-_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+# Esclude "." e "..", che cambierebbero il percorso dell'API chiamata.
+_NAME_RE = re.compile(r"^(?!\.{1,2}$)[A-Za-z0-9_.-]+$")
 
 # Limiti di sicurezza per l'ambiente hosted.
 MAX_DOWNLOAD_BYTES = 30 * 1024 * 1024     # 30 MB di tarball compresso
@@ -67,8 +70,7 @@ def parse_github_target(target: str) -> Optional[Tuple[str, str]]:
     return None
 
 
-def _download(owner: str, repo: str, token: Optional[str]) -> bytes:
-    api_url = f"https://api.github.com/repos/{owner}/{repo}/tarball"
+def _request(path: str, token: Optional[str]) -> urllib.request.Request:
     headers = {
         "User-Agent": "GreenIndex",
         "Accept": "application/vnd.github+json",
@@ -76,10 +78,29 @@ def _download(owner: str, repo: str, token: Optional[str]) -> bytes:
     if token:
         headers["Authorization"] = f"Bearer {token}"
 
-    req = urllib.request.Request(api_url, headers=headers)
+    return urllib.request.Request(f"https://api.github.com/repos/{path}", headers=headers)
+
+
+def _ensure_public(owner: str, repo: str, token: str) -> None:
+    """Rifiuta i repository privati visibili solo grazie al token del server.
+
+    Senza questo controllo chiunque visiti la demo potrebbe leggere, negli
+    snippet del report, il codice privato di chi l'ha pubblicata.
+    """
+    with urllib.request.urlopen(_request(f"{owner}/{repo}", token),
+                                timeout=DOWNLOAD_TIMEOUT) as resp:
+        info = json.load(resp)
+    if info.get("private") is not False:
+        raise FetchError("Repository non trovato (o privato).")
+
+
+def _download(owner: str, repo: str, token: Optional[str]) -> bytes:
     try:
-        with urllib.request.urlopen(req, timeout=DOWNLOAD_TIMEOUT) as resp:
-            data = b""
+        if token and os.environ.get("GREENINDEX_ALLOW_PRIVATE") != "1":
+            _ensure_public(owner, repo, token)
+        with urllib.request.urlopen(_request(f"{owner}/{repo}/tarball", token),
+                                    timeout=DOWNLOAD_TIMEOUT) as resp:
+            data = bytearray()
             while True:
                 chunk = resp.read(64 * 1024)
                 if not chunk:
@@ -90,7 +111,7 @@ def _download(owner: str, repo: str, token: Optional[str]) -> bytes:
                         "Il repository è troppo grande per la demo online "
                         f"(> {MAX_DOWNLOAD_BYTES // (1024 * 1024)} MB)."
                     )
-            return data
+            return bytes(data)
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             raise FetchError("Repository non trovato (o privato).") from exc
@@ -149,5 +170,9 @@ def fetch_github_repo(target: str, token: Optional[str] = None) -> Tuple[str, st
     owner, repo = parsed
     data = _download(owner, repo, token)
     tmp = tempfile.mkdtemp(prefix="greenindex_gh_")
-    _safe_extract(data, tmp)
+    try:
+        _safe_extract(data, tmp)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
     return tmp, f"github.com/{owner}/{repo}"

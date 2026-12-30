@@ -42,6 +42,13 @@
   <div class="stat"><div class="stat-num">-{{ index.penalty }}</div><div class="stat-lbl">debito di efficienza</div></div>
 </section>
 
+{% if result.skipped_test_files %}
+<p class="muted small">{{ result.skipped_test_files }} file di test esclusi dal punteggio.</p>
+{% endif %}
+{% if not result.code_files %}
+<div class="alert">Nessun file di codice riconosciuto: il punteggio non è significativo.</div>
+{% endif %}
+
 {% if index.total_violations == 0 %}
 <section class="card success">
   <h2>✔ Nessuna violazione rilevata</h2>
